@@ -129,3 +129,58 @@ func TestLegacyMigration(t *testing.T) {
 		}
 	}
 }
+
+func TestManagementBoundary(t *testing.T) {
+	setupTestDatabase(t)
+	for _, tc := range []struct {
+		host, key, value string
+		want             int
+	}{
+		{"localhost", "Origin", "https://unrelated.example", 403},
+		{"127.0.0.1:8080", "Sec-Fetch-Site", "cross-site", 403},
+		{"unrelated.example", "Origin", "http://unrelated.example", 403},
+		{"localhost", "X-Hookbox-Replay", "1", 508},
+	} {
+		r := httptest.NewRequest("POST", "/requests/1/replay", nil)
+		r.Host = tc.host
+		r.Header.Set(tc.key, tc.value)
+		w := httptest.NewRecorder()
+		routes().ServeHTTP(w, r)
+		if w.Code != tc.want {
+			t.Error(tc, w.Code)
+		}
+	}
+	r := httptest.NewRequest("POST", "/payment", strings.NewReader("<script>alert(1)</script>"))
+	w := httptest.NewRecorder()
+	routes().ServeHTTP(w, r)
+	if w.Code != 200 || w.Header().Get("X-Content-Type-Options") != "nosniff" || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/plain") {
+		t.Error(w.Result().Header)
+	}
+}
+
+func TestReplayLimitsAndTargets(t *testing.T) {
+	c := sampleRequest()
+	c.Target = "/escaped%2Fpath?"
+	for _, tc := range []struct{ to, want string }{
+		{"http://[::1]:3000", "http://[::1]:3000/escaped%2Fpath?"},
+		{"https://localhost/", "https://localhost/?"},
+	} {
+		o := replayOptions{To: tc.to}
+		got, err := o.target(c, 8080)
+		if err != nil || got != tc.want || o.TimeoutMS != 5000 || o.MaxBytes != 65536 {
+			t.Error(o, got, err)
+		}
+	}
+	for _, o := range []replayOptions{{TimeoutMS: -1}, {TimeoutMS: 30001}, {MaxBytes: -1}, {MaxBytes: 1<<20 + 1}} {
+		o.To = "http://localhost"
+		if _, err := o.target(c, 8080); err == nil {
+			t.Error(o)
+		}
+	}
+	for _, m := range []string{"CONNECT", "trace"} {
+		c.Method = m
+		if _, err := (&replayOptions{To: "http://localhost"}).target(c, 8080); err == nil {
+			t.Error(m)
+		}
+	}
+}

@@ -49,10 +49,19 @@ func main() {
 }
 
 func routes() http.Handler {
+	protection := http.NewCrossOriginProtection()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Hookbox-Replay") != "" {
 			http.Error(w, "recursive replay", 508)
 			return
+		}
+		// Browser requests to a local service can originate on unrelated websites.
+		if r.URL.Path == "/requests" || strings.HasPrefix(r.URL.Path, "/requests/") {
+			host := (&url.URL{Host: r.Host}).Hostname()
+			if loopback(host) == "" || protection.Check(r) != nil {
+				http.Error(w, "forbidden", 403)
+				return
+			}
 		}
 		switch {
 		case r.URL.Path == "/requests":
@@ -78,8 +87,9 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 	// Step 2: turn the live http.Request into Hookbox's own durable snapshot.
 	// Clone the headers so the stored request does not share the live header map.
 	captured := CapturedRequest{
-		Method: r.Method,
-		Path:   r.URL.Path, Target: r.URL.RequestURI(),
+		Method:     r.Method,
+		Path:       r.URL.Path,
+		Target:     r.URL.RequestURI(),
 		Query:      r.URL.Query(),
 		Headers:    r.Header.Clone(),
 		Body:       body,
@@ -96,6 +106,9 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 
 	fmt.Println("Captured request ID:", captured.ID)
 
+	// Captured HTML must never execute with the management origin.
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
 	w.Write(body)
 }
@@ -172,10 +185,11 @@ func handleGetRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	// Step 3: convert the internal stored request into the API representation.
 	detail := RequestDetail{
-		ID:     request.ID,
-		Method: request.Method,
-		Path:   request.Path,
-		Query:  request.Query, Target: request.Target,
+		ID:         request.ID,
+		Method:     request.Method,
+		Path:       request.Path,
+		Query:      request.Query,
+		Target:     request.Target,
 		Headers:    request.Headers,
 		Body:       string(request.Body),
 		ReceivedAt: request.ReceivedAt,

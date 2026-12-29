@@ -415,6 +415,8 @@ bytes.NewReader gives us a fresh cursor over the original BLOB. The context carr
 
 Loopback means a network address for this machine. Letting strangers pick arbitrary URLs could turn our server into a way to contact private services. localDial checks again at connection time and pins localhost to 127.0.0.1. No environment proxy gets to choose another route. We block the listener port and mark replays so a second HookBox can reject them. A redirect is a response asking a client to go somewhere else. We return it without following it.
 
+Why check the incoming request too? A page open in your browser can try sending a POST to localhost. An origin is the combination of scheme, host and port. In routes, Go’s CrossOriginProtection checks browser signals such as Sec-Fetch-Site and Origin. We also require a loopback Host for management. These checks don’t identify a user. A local program can still replay. The capture handler echoes text with nosniff so a captured HTML page won’t run scripts as HookBox.
+
 ## <u>What if my handler sends a 2 GB response?</u>
 
 <pre style="background-color:#c9daf8;color:#111"><code>&lt;/Go&gt;
@@ -422,7 +424,7 @@ b, err := io.ReadAll(io.LimitReader(resp.Body, int64(o.MaxBytes)+1))</code></pre
 
 Reading one extra byte distinguishes exactly full from too long. We return at most 65,536 source bytes by default and close the response. The five-second default timeout also bounds a server that sends one byte and goes silent. These are independent limits.
 
-Try this with the server running and a test receiver on port 3000. Substitute an ID you actually captured. Commands here describe this branch. Later chapters add authentication.
+Try this with the server running and a test receiver on port 3000. Substitute an ID you actually captured. Commands here describe this branch. This milestone has no authentication.
 
 <pre style="background-color:#fff2cc;color:#111"><code>curl -X POST localhost:8080/requests/17/replay -d '{"to":"http://localhost:3000/webhook"}'
 go test -v -run 'TestReplay|TestLegacyMigration' .</code></pre>

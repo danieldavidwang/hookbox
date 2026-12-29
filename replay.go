@@ -19,6 +19,7 @@ type replayOptions struct {
 	TimeoutMS int    `json:"timeout_ms"`
 	MaxBytes  int    `json:"max_bytes"`
 }
+
 type delivery struct {
 	Status    int    `json:"status"`
 	Body      string `json:"body"`
@@ -60,7 +61,16 @@ func (o *replayOptions) target(c CapturedRequest, blocked int) (string, error) {
 		o.MaxBytes = 65536
 	}
 	u, err := url.Parse(o.To)
-	if err != nil || u.Scheme != "http" && u.Scheme != "https" || loopback(u.Hostname()) == "" || u.User != nil || strings.ContainsAny(o.To, "?#") || strings.HasSuffix(u.Host, ":") || o.TimeoutMS < 1 || o.TimeoutMS > 30000 || o.MaxBytes < 1 || o.MaxBytes > 1<<20 || strings.EqualFold(c.Method, "CONNECT") || strings.EqualFold(c.Method, "TRACE") {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || loopback(u.Hostname()) == "" {
+		return "", invalidTarget
+	}
+	if u.User != nil || strings.ContainsAny(o.To, "?#") || strings.HasSuffix(u.Host, ":") {
+		return "", invalidTarget
+	}
+	if o.TimeoutMS < 1 || o.TimeoutMS > 30000 || o.MaxBytes < 1 || o.MaxBytes > 1<<20 {
+		return "", invalidTarget
+	}
+	if strings.EqualFold(c.Method, "CONNECT") || strings.EqualFold(c.Method, "TRACE") {
 		return "", invalidTarget
 	}
 	port := 80
@@ -127,7 +137,16 @@ func deliver(ctx context.Context, c CapturedRequest, target string, o replayOpti
 		return d, err
 	}
 	req.Header = replayHeaders(c.Headers)
-	client := http.Client{Timeout: time.Duration(o.TimeoutMS) * time.Millisecond, Transport: &http.Transport{DialContext: localDial(blocked), DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: 65536}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := http.Client{
+		Timeout: time.Duration(o.TimeoutMS) * time.Millisecond,
+		Transport: &http.Transport{
+			DialContext:            localDial(blocked),
+			DisableKeepAlives:      true,
+			DisableCompression:     true,
+			MaxResponseHeaderBytes: 65536,
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return d, err

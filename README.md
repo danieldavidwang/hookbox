@@ -119,3 +119,22 @@ curl -X POST http://127.0.0.1:8080/requests/1/replay \
 Omit the path to reuse the captured path. The original query always travels with the raw body. Legacy databases migrate on startup with best-effort query reconstruction. Only HTTP(S) loopback destinations without credentials, query or fragment are accepted. localhost uses IPv4. No redirects, proxies, CONNECT, TRACE or self-delivery. Headers are allowlisted in replay.go. Review payload and query secrets before sending.
 
 HTTP 200 reports destination status, text body, truncated and elapsed_ms. Transport failures return 502. Limits are 30,000 ms and 1 MiB. HookBox binds to 127.0.0.1 by default. See [project notes](LEARNING_NOTES.md) for the walkthrough.
+
+**Local use only.** Management requires a loopback Host and checks browser cross-origin requests. There is no authentication. Any local process can inspect or replay captures. Keep the database private and do not expose this listener through a tunnel. Replays can repeat side effects.
+
+### Try a local receiver
+
+In another terminal run this one-off Python 3 receiver, then capture and replay a POST using the examples above. The receiver prints the target and body, and the replay result should include status 201 and body "received".
+
+```sh
+python3 - <<'PY'
+from http.server import BaseHTTPRequestHandler, HTTPServer
+class Receiver(BaseHTTPRequestHandler):
+    def do_POST(self):
+        print(self.path, self.rfile.read(int(self.headers.get('Content-Length', 0))))
+        self.send_response(201)
+        self.end_headers()
+        self.wfile.write(b'received')
+HTTPServer(('127.0.0.1', 3000), Receiver).handle_request()
+PY
+```
