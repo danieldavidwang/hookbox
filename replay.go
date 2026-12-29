@@ -15,17 +15,20 @@ import (
 )
 
 type replayOptions struct {
+	retryPolicy
 	To        string `json:"to"`
 	TimeoutMS int    `json:"timeout_ms"`
 	MaxBytes  int    `json:"max_bytes"`
 }
 
 type delivery struct {
-	Status    int    `json:"status"`
-	Body      string `json:"body"`
-	Truncated bool   `json:"truncated"`
-	ElapsedMS int64  `json:"elapsed_ms"`
-	Error     string `json:"error,omitempty"`
+	Attempts   int `json:"attempts"`
+	retryAfter string
+	Status     int    `json:"status"`
+	Body       string `json:"body"`
+	Truncated  bool   `json:"truncated"`
+	ElapsedMS  int64  `json:"elapsed_ms"`
+	Error      string `json:"error,omitempty"`
 }
 
 var invalidTarget = errors.New("invalid replay destination or settings")
@@ -153,6 +156,7 @@ func deliver(ctx context.Context, c CapturedRequest, target string, o replayOpti
 	}
 	defer resp.Body.Close()
 	d.Status = resp.StatusCode
+	d.retryAfter = resp.Header.Get("Retry-After")
 	b, err := io.ReadAll(io.LimitReader(resp.Body, int64(o.MaxBytes)+1))
 	d.Truncated = len(b) > o.MaxBytes
 	d.Body = string(b[:min(len(b), o.MaxBytes)])
@@ -177,7 +181,13 @@ func handleReplay(w http.ResponseWriter, r *http.Request, c CapturedRequest) {
 		http.Error(w, err.Error(), 400)
 		return
 	}
-	d, err := deliver(r.Context(), c, target, o, addr.Port)
+	d, err := o.run(r.Context(), func() (delivery, error) {
+		return deliver(r.Context(), c, target, o, addr.Port)
+	}, waitRetry)
+	if errors.Is(err, errPolicy) {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	if err != nil {
 		w.WriteHeader(502)

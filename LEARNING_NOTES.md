@@ -68,7 +68,7 @@ Eventually:
     "status": "completed"
 }</code></pre>
 
-This is called **polling**. It works, but it's kind of stupid.
+This is called **polling**. It works, but every check costs a round trip.
 
 If nothing has happened, we're constantly sending useless requests.
 
@@ -158,7 +158,7 @@ Hookbox says:
 
 "I received something. Here's EXACTLY what I got."
 
-For example:
+This early CLI sketch illustrates the goal. Follow the [README](README.md) for the commands available today.
 
 ```text
 $ hookbox listen 8080
@@ -180,6 +180,8 @@ Body:
 ```
 
 Now you can actually see what's happening.
+
+<a name="capture"></a>
 
 ## <u>Project Steps</u>
 
@@ -250,8 +252,8 @@ cursor starts here
 io.ReadAll(r.Body)
 
 {"event":"payment.succeeded","amount":2000}
-                                                                                  ^
-                                                                                  cursor ends here</code></pre>
+                                            ^
+                                            cursor ends here</code></pre>
 
 Up until this point we are able to receive the entire HTTP request, process it, and print it out. The current model however is as follows:
 
@@ -261,7 +263,7 @@ Print Information
  ↓
 Request disappears</code></pre>
 
-But we actually want persistance:
+But we actually want persistence:
 
 <pre style="background-color:#a4c2f4;color:#111"><code>Request arrives
  ↓
@@ -271,7 +273,7 @@ Assign ID
  ↓
 Store in Memory</code></pre>
 
-So later we can support: hookbox list, bookbox inspect 3, hookbox replay 3.
+So later we can support: hookbox list, hookbox inspect 3, hookbox replay 3.
 
 **Define:** **<code style="color:#188038">http.Request</code>** **as the live current request currently being** **handled. Our** **<code style="color:#188038">CapturedRequest</code>** **is Hookbox’s saved representation of that request.**
 
@@ -322,6 +324,8 @@ Serialization means turning a value into data that can travel over a connection.
 Why convert the bytes to a string? Go normally represents []byte as base64 in JSON, an encoding that uses printable characters for binary data. A string makes text easy to read. Invalid UTF-8 bytes can turn into replacement characters. Keep that in mind when we replay a payment.
 
 Try GET /requests/hello and GET /requests/999 on a fresh database. strconv.Atoi can’t turn hello into an integer (400). We can look up 999 just fine, but there’s no such row (404). A broken database is a third possibility (500).
+
+<a name="storage"></a>
 
 ## <u>Where did payment #17 go when I restarted Go?</u>
 
@@ -375,6 +379,8 @@ Why could a JSON detail look different from the bytes SQLite stored?
 What would a restart test accidentally measure if it opened a different directory?
 
 If the database is locked, why would a 404 send you looking in the wrong place?
+
+<a name="replay"></a>
 
 ## <u>1. I fixed my handler. Can Stripe send that exact payment again?</u>
 
@@ -440,3 +446,97 @@ How could following a redirect defeat a destination check?
 Why might a receiver report an invalid signature even when its body bytes match?
 
 If the client timed out after the handler charged a card, what can we safely conclude?
+
+<a name="retries"></a>
+
+## <u>2. Did my payment fail or did I just miss the answer?</u>
+
+Imagine your handler credits a customer $20. Right before it sends HTTP 200 the connection closes. You’re looking at a failed delivery. Would you try again?
+
+<pre style="background-color:#a4c2f4;color:#111"><code>Attempt 1  ──►  add $20  ──►  connection closes
+Attempt 2  ──►  add $20  ──►  200
+Customer now has $40</code></pre>
+
+That’s **duplicate delivery**. An operation is **idempotent** if repeating it has the same intended effect as doing it once. “Set this order to paid” can be idempotent. “Increment the balance” generally isn’t.
+
+What if we remembered the event? Suppose the provider gives the payment a stable event ID, evt_17. A unique constraint is a database rule that prevents two rows from claiming the same value. A receiver could try the following inside a transaction, a unit of work whose changes succeed or roll back together.
+
+<pre style="background-color:#b6d7a8;color:#111"><code>&lt;/SQL&gt;
+INSERT INTO processed_events(event_id) VALUES (?)
+ON CONFLICT(event_id) DO NOTHING</code></pre>
+
+Check how many rows were inserted. Only credit the account if we inserted one. Commit both changes together. This example belongs in the receiving application. HookBox can’t enforce it across an HTTP connection. If the credit happens at a separate payment service, you also need that service to recognize a stable idempotency key. A local transaction can’t undo a remote charge.
+
+## <u>Which failures might fix themselves?</u>
+
+A **transient failure** may disappear by itself. Your server is restarting and its port refuses connections. A **permanent failure** needs a change, like correcting a bad password. These are predictions. Even a 500 might be the same bug every time.
+
+<pre style="background-color:#a4c2f4;color:#111"><code>Before   SQLite ──► deliver once ──► result
+Now      SQLite ──► retryPolicy.run ──► deliver ──► done?
+                         ▲                          │
+                         └──── waitRetry ◄──────────┘</code></pre>
+
+In replay.go, handleReplay reads the snapshot once through its caller, handleGetRequest. It passes run a function that calls deliver. That little function remembers the snapshot and destination. Go calls this a closure. Every call builds a fresh request reader, so attempt two won’t start at the end of attempt one’s body. We don’t hold the SQLite connection while the receiver works.
+
+In retry.go, retryable considers the HTTP status first. A 401 stops. A 503 can retry. Even a broken response body after a 200 doesn’t trigger another delivery here. Without a status we recognize timeouts and selected connection errors. errors.Is can find a cause wrapped inside another error. errors.As lets us ask whether a wrapped error implements net.Error and inspect Timeout().
+
+## <u>Why wait longer every time?</u>
+
+Suppose 500 requests fail at noon. Trying immediately adds 500 more requests to a struggling service. **Exponential backoff** multiplies the waiting time by a constant each round. **Jitter** is a randomized adjustment so everyone doesn’t wake up together.
+
+<pre style="background-color:#c9daf8;color:#111"><code>&lt;/Go&gt;
+ceiling := min(time.Duration(p.InitialMS)*time.Millisecond&lt;&lt;(n-1), limit)
+delay := ceiling/2 + rand.N(ceiling/2+1)</code></pre>
+
+Shifting left by one doubles an integer. min stops the doubling at our cap. rand.N chooses a value starting at zero and excluding its argument. Adding one lets the delay land exactly on the ceiling. Here’s an example with initial_ms=100 and max_delay_ms=300.
+
+<pre style="background-color:#fff2cc;color:#111"><code>Attempt    Receiver     Wait before next send
+   1         503        50–100 ms
+   2         503       100–200 ms
+   3         429       150–300 ms
+   4         201       done</code></pre>
+
+Now change just one thing. The third response says the receiver is too busy and asks for a two-second pause.
+
+<pre style="background-color:#ffe599;color:#111"><code>&lt;/http&gt;
+HTTP/1.1 429 Too Many Requests
+Retry-After: 2</code></pre>
+
+Two seconds is longer than our 300 ms cap. We return the 429 and stop after attempt three. Retrying in 300 ms would ignore the receiver. Retry-After can also contain an HTTP date. delay compares that date with the time it was given. An invalid date falls back to ordinary backoff.
+
+## <u>What if I close the terminal?</u>
+
+The timeout_ms option limits a single delivery. The caller’s context covers the whole operation. Think of that context as a shared cancellation signal. waitRetry uses select to wait for whichever channel is ready first.
+
+<pre style="background-color:#c9daf8;color:#111"><code>&lt;/Go&gt;
+select {
+case &lt;-ctx.Done():
+    return ctx.Err()
+case &lt;-timer.C:
+    return nil
+}</code></pre>
+
+If the caller disconnects during the pause, we can stop waiting. If both channels become ready together, Go may choose either. That’s why run also checks the context before each send. This is a synchronous loop. Closing HookBox loses pending work. A durable queue would need stored jobs, a way for workers to claim them and a recovery rule for crashes.
+
+## <u>Try it without charging anyone</u>
+
+Use the temporary Python receiver in the README’s retry example. Capture a POST first and substitute its ID below. This receiver deliberately answers 503, 503, 201.
+
+<pre style="background-color:#fff2cc;color:#111"><code>curl -X POST http://127.0.0.1:8080/requests/17/replay -d '{"to":"http://127.0.0.1:3000/webhook","attempts":4,"initial_ms":100,"max_delay_ms":300}'
+go test -v -run TestRetry .</code></pre>
+
+The first send counts as attempt one. With no options we send once. The maximum is eight. For the example above expect attempts=3 and status=201. The outer HTTP 200 means HookBox got a response to report. The status inside the JSON came from the receiver. elapsed_ms measures only the final attempt.
+
+TestRetryHTTP checks that each attempt still carries the original body. TestRetryConnectionLoss lets a handler consume the payment and then breaks the connection before a status arrives. It demonstrates why a retry can duplicate work. TestRetryIndependentReplays checks that eight callers can choose different limits for the same capture.
+
+How do we test a long wait quickly? TestRetryDecisions passes a function that just counts waits. TestRetryBudget uses testing/synctest, which gives the test a virtual clock. When all the participating goroutines are blocked, that clock can advance straight to the next timer. Eight attempts with seven 30-second pauses add up to 210 seconds of simulated waiting. TestRetryCancellationDuringBackoff cancels one second into a much longer simulated pause.
+
+## <u>What would you expect?</u>
+
+With attempts=4 and a first response of 401, how many waits should you observe? What changes for 503?
+
+Why might 500 clients still wake up together despite jitter if they all receive the same Retry-After date?
+
+What could go wrong if you save the event ID and crash before recording the credit?
+
+If you cancel while the receiver is already working, which side knows whether the credit happened?
