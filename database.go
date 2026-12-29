@@ -45,6 +45,15 @@ func initDatabase(path string) error {
 		database.Close()
 		return fmt.Errorf("create requests table: %w", err)
 	}
+	var present int
+	err = database.QueryRow("SELECT count(*) FROM pragma_table_info('requests') WHERE name='target'").Scan(&present)
+	if err == nil && present == 0 {
+		_, err = database.Exec("ALTER TABLE requests ADD COLUMN target TEXT NOT NULL DEFAULT ''")
+	}
+	if err != nil {
+		database.Close()
+		return fmt.Errorf("migrate target: %w", err)
+	}
 	db = database
 	return nil
 }

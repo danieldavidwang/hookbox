@@ -25,6 +25,7 @@ type RequestSummary struct {
 type RequestDetail struct {
 	ID         int         `json:"id"`
 	Method     string      `json:"method"`
+	Target     string      `json:"target,omitempty"`
 	Path       string      `json:"path"`
 	Query      url.Values  `json:"query"`
 	Headers    http.Header `json:"headers"`
@@ -39,27 +40,32 @@ func main() {
 	}
 	defer db.Close()
 
-	// The specific /requests routes expose Hookbox's inspection API.
-	// "/" remains the catch-all endpoint for incoming webhook traffic.
-	http.HandleFunc("/requests", handleListRequests)
-	http.HandleFunc("/requests/", handleGetRequest)
-	http.HandleFunc("/", handleRequest)
-
 	fmt.Println("Hookbox listening on http://localhost:8080")
 
-	err := http.ListenAndServe(":8080", nil)
+	err := http.ListenAndServe("127.0.0.1:8080", routes())
 	if err != nil {
 		fmt.Println("server error:", err)
 	}
 }
 
-func handleRequest(w http.ResponseWriter, r *http.Request) {
-	fmt.Println("Received request!")
-	fmt.Println("Method:", r.Method)
-	fmt.Println("Path:", r.URL.Path)
-	fmt.Println("Query:", r.URL.Query())
-	fmt.Println("Headers:", r.Header)
+func routes() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Hookbox-Replay") != "" {
+			http.Error(w, "recursive replay", 508)
+			return
+		}
+		switch {
+		case r.URL.Path == "/requests":
+			handleListRequests(w, r)
+		case strings.HasPrefix(r.URL.Path, "/requests/"):
+			handleGetRequest(w, r)
+		default:
+			handleRequest(w, r)
+		}
+	})
+}
 
+func handleRequest(w http.ResponseWriter, r *http.Request) {
 	// Step 1: bound the live request body before reading it into memory.
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 
@@ -69,13 +75,11 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	fmt.Println("Body:", string(body))
-
 	// Step 2: turn the live http.Request into Hookbox's own durable snapshot.
 	// Clone the headers so the stored request does not share the live header map.
 	captured := CapturedRequest{
-		Method:     r.Method,
-		Path:       r.URL.Path,
+		Method: r.Method,
+		Path:   r.URL.Path, Target: r.URL.RequestURI(),
 		Query:      r.URL.Query(),
 		Headers:    r.Header.Clone(),
 		Body:       body,
@@ -132,18 +136,21 @@ func handleListRequests(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleGetRequest(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		w.Header().Set("Allow", http.MethodGet)
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	idString, action, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/requests/"), "/")
+	method := "GET"
+	if action == "replay" {
+		method = "POST"
+	} else if action != "" {
+		http.NotFound(w, r)
 		return
 	}
-
-	// Step 1: extract the identifier from "/requests/7" -> "7".
-	idString := strings.TrimPrefix(r.URL.Path, "/requests/")
-
-	// Step 2: distinguish a malformed ID (400) from a valid-but-missing ID (404).
+	if r.Method != method {
+		w.Header().Set("Allow", method)
+		http.Error(w, "Method not allowed", 405)
+		return
+	}
 	id, err := strconv.Atoi(idString)
-	if err != nil {
+	if err != nil || id <= 0 {
 		http.Error(w, "Invalid request ID", http.StatusBadRequest)
 		return
 	}
@@ -159,12 +166,16 @@ func handleGetRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if action == "replay" {
+		handleReplay(w, r, request)
+		return
+	}
 	// Step 3: convert the internal stored request into the API representation.
 	detail := RequestDetail{
-		ID:         request.ID,
-		Method:     request.Method,
-		Path:       request.Path,
-		Query:      request.Query,
+		ID:     request.ID,
+		Method: request.Method,
+		Path:   request.Path,
+		Query:  request.Query, Target: request.Target,
 		Headers:    request.Headers,
 		Body:       string(request.Body),
 		ReceivedAt: request.ReceivedAt,

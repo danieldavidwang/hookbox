@@ -15,6 +15,7 @@ import (
 type CapturedRequest struct {
 	ID         int
 	Method     string
+	Target     string
 	Path       string
 	Query      url.Values
 	Headers    http.Header
@@ -34,9 +35,9 @@ func storeRequest(captured CapturedRequest) (CapturedRequest, error) {
 	if captured.Body == nil {
 		captured.Body = []byte{}
 	}
-	result, err := db.Exec(`INSERT INTO requests (method, path, query, headers, body, received_at)
-		VALUES (?, ?, ?, ?, ?, ?)`,
-		captured.Method, captured.Path, string(query), string(headers), captured.Body,
+	result, err := db.Exec(`INSERT INTO requests (method, path, target, query, headers, body, received_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		captured.Method, captured.Path, captured.Target, string(query), string(headers), captured.Body,
 		captured.ReceivedAt.Format(time.RFC3339Nano))
 	if err != nil {
 		return CapturedRequest{}, err
@@ -53,7 +54,7 @@ func storeRequest(captured CapturedRequest) (CapturedRequest, error) {
 }
 
 func getRequests() ([]CapturedRequest, error) {
-	rows, err := db.Query("SELECT id, method, path, query, headers, body, received_at FROM requests ORDER BY id ASC")
+	rows, err := db.Query("SELECT id, method, path, target, query, headers, body, received_at FROM requests ORDER BY id ASC")
 	if err != nil {
 		return nil, err
 	}
@@ -63,7 +64,7 @@ func getRequests() ([]CapturedRequest, error) {
 	for rows.Next() {
 		var request CapturedRequest
 		var query, headers, receivedAt string
-		if err := rows.Scan(&request.ID, &request.Method, &request.Path, &query, &headers, &request.Body, &receivedAt); err != nil {
+		if err := rows.Scan(&request.ID, &request.Method, &request.Path, &request.Target, &query, &headers, &request.Body, &receivedAt); err != nil {
 			return nil, err
 		}
 		if err := decodeRequest(&request, query, headers, receivedAt); err != nil {
@@ -83,8 +84,8 @@ func getRequests() ([]CapturedRequest, error) {
 func getRequest(id int) (CapturedRequest, bool, error) {
 	var request CapturedRequest
 	var query, headers, receivedAt string
-	err := db.QueryRow("SELECT id, method, path, query, headers, body, received_at FROM requests WHERE id = ?", id).
-		Scan(&request.ID, &request.Method, &request.Path, &query, &headers, &request.Body, &receivedAt)
+	err := db.QueryRow("SELECT id, method, path, target, query, headers, body, received_at FROM requests WHERE id = ?", id).
+		Scan(&request.ID, &request.Method, &request.Path, &request.Target, &query, &headers, &request.Body, &receivedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return CapturedRequest{}, false, nil
 	}

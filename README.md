@@ -1,6 +1,6 @@
 # HookBox
 
-HookBox is a local-first webhook debugging tool for capturing, inspecting, and eventually replaying HTTP webhook requests.
+HookBox is a local-first webhook debugging tool for capturing, inspecting, and replaying HTTP webhook requests.
 
 The project is being built incrementally to explore practical backend concepts such as HTTP request handling, concurrency, persistence, serialization, retries, and webhook reliability.
 
@@ -26,7 +26,7 @@ The project is being built incrementally to explore practical backend concepts s
 
 ### Requirements
 
-- Go 1.27+
+- Go 1.27.1+
 
 ### Run HookBox
 
@@ -107,19 +107,15 @@ Captured requests are stored in `./hookbox.db`, relative to the working director
 
 Restarting HookBox from the same directory preserves captured requests and continues assigning IDs after the existing requests. Starting from another directory uses a separate database.
 
-## Roadmap
+## Replay
 
-Planned features include:
+Run a test receiver on loopback, then send a stored request.
 
-- Automated HTTP and storage tests
-- CLI commands for listing and inspecting requests
-- Webhook replay
-- Retry and exponential backoff support
-- Timeout and failure simulation
-- HMAC signature verification
-- Public webhook ingestion through tunneling or deployment
-- Docker support
+```sh
+curl -X POST http://127.0.0.1:8080/requests/1/replay \
+  -d '{"to":"http://localhost:3000/webhook","timeout_ms":5000,"max_bytes":65536}'
+```
 
-## Status
+Omit the path to reuse the captured path. The original query always travels with the raw body. Legacy databases migrate on startup with best-effort query reconstruction. Only HTTP(S) loopback destinations without credentials, query or fragment are accepted. localhost uses IPv4. No redirects, proxies, CONNECT, TRACE or self-delivery. Headers are allowlisted in replay.go. Review payload and query secrets before sending.
 
-HookBox is under active development.
+HTTP 200 reports destination status, text body, truncated and elapsed_ms. Transport failures return 502. Limits are 30,000 ms and 1 MiB. HookBox binds to 127.0.0.1 by default. See [project notes](LEARNING_NOTES.md) for the walkthrough.
